@@ -282,7 +282,9 @@
       Object.assign(p, elegido, { estado: 'ok' });
       p.calleOficial = C.conAcentos(p.calleOficial, p.texto);
       p.zona = elegido.zona;
-      if (p._corr && p._corr.cambio && C.nucleo(p.calleOficial).join(' ') !== C.nucleo(p.calle).join(' '))
+      // corrección = alguna palabra dictada no está tal cual en el nombre oficial ("Freire" → "Ramón Freire" no cuenta)
+      const ofi = new Set(C.nucleo(p.calleOficial));
+      if (C.nucleo(p.calle).some(w => !ofi.has(w)))
         p.corregida = { de: p.calle, a: p.calleOficial };
       if (p.barrio && p.barrioOficial && C.norm(p.barrio) !== C.norm(p.barrioOficial) && p.zona !== 'CABA')
         avisos.push(`"${p.texto}": dijiste ${p.barrio}, pero queda en ${p.barrioOficial}.`);
