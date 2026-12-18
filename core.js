@@ -85,7 +85,14 @@
       .replace(/\bn[°º]\s*/g, ' ')
       .replace(/(\d)([a-z])/g, '$1 $2').replace(/([a-z])(\d)/g, '$1 $2')
       .replace(/,/g, ' , ').replace(/[^a-z0-9ñ, ]+/g, ' ');
-    return s.split(/\s+/).filter(Boolean);
+    const tk = s.split(/\s+/).filter(Boolean);
+    const DW = { cero: '0', uno: '1', dos: '2', tres: '3', cuatro: '4', cinco: '5', seis: '6', siete: '7', ocho: '8', nueve: '9' };
+    for (let i = 0; i < tk.length; i++) {
+      let j = i; while (j < tk.length && DW[tk[j]]) j++;
+      if (j - i >= 2 && !/^(x|por)$/.test(tk[i - 1] || '')) for (let k = i; k < j; k++) tk[k] = DW[tk[k]];
+      i = Math.max(i, j - 1);
+    }
+    return tk;
   }
   const esNum = t => /^\d{1,5}$/.test(t);
   const valNum = t => (esNum(t) ? +t : NUM_PAL[t] || null);
@@ -120,9 +127,9 @@
       const mz = tk0.join(' ').match(/^(?:zona|todo en|todas en|ahora en)\s+(.+)$/);
       if (mz && buscarLugar(mz[1])) { zonaActual = buscarLugar(mz[1]).zona; continue; }
       // punto con horario
-      const mh = deacc(trozo).toLowerCase().match(/\b(?:a las|a la|tipo|antes de las)\s+(\d{1,2})(?:\s*(?:[:.h]|y)\s*(\d{1,2}))?\s*(?:hs|horas|h|en punto)?\b/);
+      const mh = deacc(trozo).toLowerCase().match(/\b(?:a las|a la|tipo|antes de las)\s+(\d{1,2})(?:\s*(?:[:.h]|y)\s*(\d{1,2})|\s+(\d{2})(?=\s|$))?\s*(?:hs|horas|h|en punto)?\b/);
       if (mh) {
-        const hh = +mh[1], mm = mh[2] ? +mh[2] : 0;
+        const hh = +mh[1], mm = mh[2] ? +mh[2] : mh[3] ? +mh[3] : 0;
         let resto = deacc(trozo).toLowerCase().replace(mh[0], ' ')
           .replace(/\b(tengo que|hay que|debo)?\s*(estar|ir|pasar|llegar)\b/g, ' ')
           .replace(/\b(en la esquina de|en la esquina|esquina de|en|la esquina)\b/g, ' ').replace(/\s+/g, ' ').trim();
@@ -151,7 +158,18 @@
         if (esNum(t) && nombre.length) {
           // quitar relleno final del nombre ("cabildo al 2040")
           while (nombre.length > 1 && RELLENO.has(nombre[nombre.length - 1])) nombre.pop();
-          const p = { calle: nombre.join(' '), altura: +t, cruce: null, zona: zonaActual, barrio: null, paquetes: 1, primero: pendPrimero };
+          // altura dictada en partes: "20 40" → 2040, "2 4 1 5" → 2415, "9 00" → 900 (hasta 5 cifras)
+          let dig = t, j0 = i + 1;
+          if (/^\d{1,2}$/.test(t)) while (j0 < tk.length) {
+            const tok = tk[j0];
+            if (!/^\d{1,3}$/.test(tok) || (dig + tok).length > 5) break;
+            if (/^(paquetes?|bultos?|cajas?)$/.test(tk[j0 + 1] || '')) break;          // "15 30 2 paquetes"
+            if (tk[j0 + 1] === 'de' && MESES.includes(tk[j0 + 2] || '')) break;     // "… 3 de Febrero"
+            dig += tok; j0++;
+          }
+          i = j0 - 1;
+          const altura = +dig;
+          const p = { calle: nombre.join(' '), altura, cruce: null, zona: zonaActual, barrio: null, paquetes: 1, primero: pendPrimero };
           pendPrimero = false;
           let j = i + 1;
           for (let guard = 0; guard < 6 && j < tk.length; guard++) {
@@ -174,7 +192,7 @@
             }
             break;
           }
-          p.texto = (nombre.join(' ') + ' ' + t).trim();
+          p.texto = (nombre.join(' ') + ' ' + altura).trim();
           p._fin = j - 1;
           cerrar(p);
           nombre = []; i = j - 1;

@@ -46,3 +46,11 @@ console.log(tt[0].link.slice(0, 260));
 assert(tt.every(t => t.puntos.length <= 9)); assert.strictEqual(C.etiqueta(tt[1].desde), C.etiqueta(ps[8]));
 console.log(C.ordenCarga(ps).slice(0,3).map(p => `${p.nEntrega} ${p.altura} x${p.paquetes} CP ${p.cp}`));
 console.log('todo ok');
+// ---- alturas dictadas en partes y horarios con minutos sueltos
+for (const [s, calle, alt, q] of [['Cabildo 20 40', 'cabildo', 2040, 1], ['Cabildo 2 4 1 5', 'cabildo', 2415, 1], ['Cabildo dos cuatro uno cinco', 'cabildo', 2415, 1],
+  ['Lavalle 9 00', 'lavalle', 900, 1], ['Juramento 15 30 2 paquetes', 'juramento', 1530, 2], ['Cabildo 2040 por dos', 'cabildo', 2040, 2], ['Rivadavia 1 1 5 0 0', 'rivadavia', 11500, 1]]) {
+  const p = C.parsearDictado(s).paradas[0]; assert.deepStrictEqual([p.calle, p.altura, p.paquetes], [calle, alt, q], s);
+}
+{ const r = C.parsearDictado('Cabildo 2 0 4 0 3 de Febrero 1901').paradas; assert.deepStrictEqual(r.map(p => p.calle + ' ' + p.altura), ['cabildo 2040', '3 de febrero 1901']); }
+assert.strictEqual(C.parsearDictado('a las 15 30 en Cabildo y Juramento').horarios[0].hora, 15 * 60 + 30);
+console.log('alturas en partes ok');
