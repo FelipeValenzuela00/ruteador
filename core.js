@@ -506,9 +506,40 @@
     return { cmd: 'sumar', arg: s.trim(), implicito: true };
   }
 
+  /** Paradas que quedan lejos de todas las demás (típico de un número mal entendido).
+   *  puntos: [{lat, lon}]; devuelve un array con los km al vecino más cercano, o null si no es lejana. */
+  function lejanas(puntos, { minM = 3000, factor = 4 } = {}) {
+    if (puntos.length < 4) return puntos.map(() => null);
+    const nn = puntos.map((a, i) => Math.min(...puntos.map((b, j) => (i === j ? Infinity : haversine(a, b)))));
+    const med = nn.slice().sort((x, y) => x - y)[nn.length >> 1];
+    const umbral = Math.max(minM, factor * med);
+    return nn.map(d => (d > umbral ? Math.round(d / 100) / 10 : null));
+  }
+
+  /** ¿Altura parecida a una ya entregada en la misma calle? (número mal entendido: 1346 por 2346, 4020 por 2040)
+   *  historial: [{calle (nombre oficial), altura}]. Devuelve la sugerencia más probable o null. */
+  function numeroParecido(calle, altura, historial) {
+    if (altura == null) return null;
+    const nu = nucleo(calle).join(' '), a = String(altura);
+    const mismas = historial.filter(h => h.altura != null && nucleo(h.calle).join(' ') === nu);
+    if (mismas.some(h => h.altura === altura)) return null; // ya la conocés: está bien
+    const parecido = b => {
+      if (Math.abs(+b - +a) < 100) return false;               // vecinos de cuadra: normal, no avisar
+      if (b.length === a.length) {
+        const dif = [...a].filter((c, i) => c !== b[i]).length;
+        if (dif === 1) return true;                             // un dígito distinto (1346 / 2346)
+        if (dif === 2 && [...a].sort().join('') === [...b].sort().join('')) return true; // dos dígitos cambiados de lugar
+        if (a.length === 4 && a.slice(2) + a.slice(0, 2) === b) return true;            // mitades invertidas (4020 / 2040)
+      }
+      return Math.abs(a.length - b.length) === 1 && (a.includes(b) || b.includes(a)); // cifra de más o de menos
+    };
+    const c = mismas.filter(h => parecido(String(h.altura)));
+    return c.length ? c.sort((x, y) => Math.abs(x.altura - altura) - Math.abs(y.altura - altura))[0] : null;
+  }
+
   const hhmm = m => { m = Math.round(m); return `${String(Math.floor(m / 60) % 24).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`; };
 
   return { norm, deacc, ZONAS, COMUNAS, LOCALIDADES, LUGARES, buscarLugar, cpLocalidad, parsearDictado, tokenizar,
     fonetica, similitud, corregirCalle, nombreLindo, conAcentos, expandir, nucleo, optimizar, haversine, matrizAprox,
-    etiqueta, linkMaps, tandas, ordenCarga, parsearComando, hhmm, rng };
+    etiqueta, linkMaps, tandas, ordenCarga, parsearComando, hhmm, rng, lejanas, numeroParecido };
 });

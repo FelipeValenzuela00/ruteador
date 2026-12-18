@@ -54,3 +54,18 @@ for (const [s, calle, alt, q] of [['Cabildo 20 40', 'cabildo', 2040, 1], ['Cabil
 { const r = C.parsearDictado('Cabildo 2 0 4 0 3 de Febrero 1901').paradas; assert.deepStrictEqual(r.map(p => p.calle + ' ' + p.altura), ['cabildo 2040', '3 de febrero 1901']); }
 assert.strictEqual(C.parsearDictado('a las 15 30 en Cabildo y Juramento').horarios[0].hora, 15 * 60 + 30);
 console.log('alturas en partes ok');
+// ---- protecciones: número parecido a uno del historial, parada lejana
+{
+  const H = [{ calle: 'Amenábar', altura: 2346 }, { calle: 'Avenida Cabildo', altura: 2040 }, { calle: 'Conde', altura: 3427 }];
+  const s = (c, a) => { const r = C.numeroParecido(c, a, H); return r ? r.altura : null; };
+  assert.strictEqual(s('amenabar', 1346), 2346);   // un dígito
+  assert.strictEqual(s('cabildo', 4020), 2040);    // mitades invertidas
+  assert.strictEqual(s('cabildo', 2400), 2040);    // dos dígitos cambiados
+  assert.strictEqual(s('cabildo', 204), 2040);     // cifra de menos
+  assert.strictEqual(s('cabildo', 2040), null);    // ya conocida
+  assert.strictEqual(s('cabildo', 2060), null);    // misma cuadra: no avisar
+  assert.strictEqual(s('juramento', 2040), null);  // otra calle
+  const pts = [[-34.56, -58.46], [-34.561, -58.462], [-34.562, -58.458], [-34.559, -58.461], [-34.563, -58.463], [-34.65, -58.40]].map(([lat, lon]) => ({ lat, lon }));
+  const L = C.lejanas(pts); assert(L[5] > 5 && L.slice(0, 5).every(x => x === null));
+}
+console.log('protecciones ok');

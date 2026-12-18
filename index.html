@@ -44,7 +44,14 @@ ol.paradas li.hecha .dir{text-decoration:line-through}
 .num.h{background:#e5484d;color:#fff}
 .dir{font-weight:600}.det{font-size:13px;color:var(--sub)}
 .tag{display:inline-block;font-size:12px;padding:1px 7px;border-radius:20px;background:var(--mint);color:var(--mintink);margin-right:4px}
-.tag.w{background:#ffd27a;color:#3a2600}
+.tag.w{background:#ffd27a;color:#3a2600}.tag.r{background:#ffd9d6;color:#5c0b05}
+#rev{margin:12px 0}#rev h3{font-size:18px;margin:0 0 8px}
+.rev{list-style:none;margin:0;padding:0;display:grid;gap:8px}
+.rev li{border:2px solid #e5484d;border-radius:12px;padding:10px 12px;background:var(--card)}
+.rev li.w{border-color:#e8a400}.rev li.g{border-color:#00a862}
+.rev p{margin:2px 0 8px;font-size:15px}.rev .row button{min-height:40px;font-size:14px}
+.rev input{margin:6px 0}
+.apr{list-style:none;padding:0;margin:8px 0;display:grid;gap:6px}.apr li{display:flex;gap:8px;align-items:center;justify-content:space-between;font-size:14px}
 .acc{display:flex;gap:6px;align-items:center}
 .acc button{min-height:40px;padding:0 10px;font-size:13px}
 .acc input{width:22px;height:22px}
@@ -106,6 +113,7 @@ small{color:var(--sub)}
   <div class="resumen" id="resumen"></div>
   <ul class="avisos" id="avisos"></ul>
   <div class="row" style="margin:12px 0"><button id="copiarLista">Copiar lista</button><button id="desdeAca">Recalcular desde donde estoy</button></div>
+  <div id="rev"></div>
   <ol class="paradas" id="lista"></ol>
 </section>
 
@@ -132,6 +140,7 @@ small{color:var(--sub)}
       <button id="catalogo">Actualizar nombres de calles</button>
       <button id="borrarCache">Vaciar caché</button>
     </div>
+    <div id="aprendidas"></div>
     <p><small>Lo encontrado queda guardado en este navegador con su CP, así la próxima vez sale al instante. "Guardar copia" baja un archivo por si cambiás de celular o se borra el navegador.</small></p>
   </details>
 </section>

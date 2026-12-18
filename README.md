@@ -30,6 +30,20 @@ zona San Isidro                    ← lo que sigue se busca solo en San Isidro
 - **Nombres mal dictados**: se corrigen contra el catálogo oficial de calles (Georef) con comparación fonética: b/v, s/z/c, ll/y, h muda, nb/mb… La app avisa cada corrección ("Corregí 'tribunvirato' → Avenida Triunvirato"). Si hay dos calles parecidas, se queda con la que tiene esa altura.
 - **Horario**: con ~12 min por parada (se ajusta en Ajustes), antes del punto fijo mete solo las paradas que entran y llega a horario.
 
+## Si el micrófono entiende mal
+
+Arriba de la lista aparece **"Revisá antes de salir"** con lo que conviene mirar:
+
+- **Número parecido a uno de tu historial**: dictaste "Amenábar 1346" y ya entregaste en "Amenábar 2346". Ofrece **Usar Amenábar 2346** (conserva paquetes y "primero"). Detecta un dígito cambiado, dígitos invertidos, mitades al revés (4020/2040) y una cifra de más o de menos. No avisa entre vecinos de la misma cuadra.
+- **Parada lejos de todas las demás**: suele ser un número o una zona mal entendidos.
+- **Nombre dudoso** (amarillo): la corrección del nombre no es segura o hay dos calles parecidas.
+- **Corrección guardada**: se usó una corrección aprendida de otro día.
+- **No encontrada**: escribila bien con **Corregir** o **Descartá**la.
+
+En cada una: **Está bien**, **Corregir** (escribís la dirección y recalcula) y, si hubo corrección de nombre, **Olvidar corrección**. En *Caché de direcciones → Correcciones guardadas* podés olvidar cualquier corrección aprendida.
+
+Las alturas se pueden dictar juntas o en partes: "2040", "20 40", "2 0 4 0" o "dos cero cuatro cero".
+
 ## Comandos (barra de abajo, escritos o con 🎙)
 
 | Comando | Qué hace |

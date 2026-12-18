@@ -226,7 +226,12 @@
     const pend = [];
     for (const p of ps) {
       const c = cache[clave(p.zona, p.calle, p.altura, p.cruce)];
-      if (c) { Object.assign(p, c, { estado: 'ok', deCache: true }); tic(); continue; }
+      if (c) {
+        Object.assign(p, c, { estado: 'ok', deCache: true });
+        const ofi = new Set(C.nucleo(c.calleOficial || ''));
+        if (C.nucleo(p.calle).some(w => !ofi.has(w))) p.corregida = { de: p.calle, a: c.calleOficial, recordada: true };
+        tic(); continue;
+      }
       const corr = corregir(p);
       p._nombres = corr && corr.top && corr.top.length ? corr.top.map(c => c.nombre) : corr && corr.score >= 0.72 ? [corr.nombre] : [];
       p._nombre = p._nombres[0] || p.calle;
@@ -236,7 +241,7 @@
     // 1) USIG en paralelo (6 a la vez)
     await enParalelo(pend, 6, async p => {
       let r = await usig(p, [...new Set([...p._nombres, p.calle])]);
-      if (!r.length) { const nu = C.nucleo(p.calle); if (nu.length >= 2) r = await usig(p, [...new Set([nu.slice(1).join(' '), nu[nu.length - 1]])]); }
+      if (!r.length) { const nu = C.nucleo(p.calle); if (nu.length >= 2) { r = await usig(p, [...new Set([nu.slice(1).join(' '), nu[nu.length - 1]])]); if (r.length) p._apellido = true; } }
       p._cands = r;
       if (r.length) tic();
     });
@@ -284,8 +289,12 @@
       p.zona = elegido.zona;
       // corrección = alguna palabra dictada no está tal cual en el nombre oficial ("Freire" → "Ramón Freire" no cuenta)
       const ofi = new Set(C.nucleo(p.calleOficial));
-      if (C.nucleo(p.calle).some(w => !ofi.has(w)))
-        p.corregida = { de: p.calle, a: p.calleOficial };
+      if (C.nucleo(p.calle).some(w => !ofi.has(w))) {
+        const sc = p._corr ? p._corr.score : 0;
+        // dudosa: poco parecido, dos calles casi igual de parecidas, o encontrada solo por el apellido
+        p.corregida = { de: p.calle, a: p.calleOficial, score: Math.round(sc * 100) / 100,
+          dudosa: !!(p._apellido || !p._corr || sc < 0.8 || p._corr.ambigua) };
+      }
       if (p.barrio && p.barrioOficial && C.norm(p.barrio) !== C.norm(p.barrioOficial) && p.zona !== 'CABA')
         avisos.push(`"${p.texto}": dijiste ${p.barrio}, pero queda en ${p.barrioOficial}.`);
     }
@@ -303,13 +312,13 @@
     }
     for (const p of pend) {
       if (p.estado !== 'ok') continue;
-      if (p.corregida) aprendidas[(p.zona || '*') + '|' + C.norm(p.corregida.de)] = p._nombre;
+      if (p.corregida) aprendidas[(p.zona || '*') + '|' + C.norm(p.corregida.de)] = p.calleUsig || p.calleOficial;
       const datos = { lat: p.lat, lon: p.lon, zona: p.zona, calleOficial: p.calleOficial, cruceOficial: p.cruceOficial || null,
         altura: p.altura, barrioOficial: p.barrioOficial || null, cp: p.cp || null, cpa: p.cpa || null, fuente: p.fuente, fecha: Date.now() };
       cache[clave(p.zona, p.calleOficial, p.altura, p.cruceOficial || p.cruce)] = datos;
       cache[clave(p.zona, p.calle, p.altura, p.cruce)] = datos;
       cache[clave(null, p.calle, p.altura, p.cruce)] = datos;   // para la próxima vez que no se diga la zona
-      delete p._cands; delete p._corr; delete p._nombre; delete p._nombres; delete p.locsPosibles;
+      delete p._cands; delete p._corr; delete p._nombre; delete p._nombres; delete p.locsPosibles; delete p._apellido;
     }
     guardar();
     return { paradas: ps, avisos };
@@ -352,7 +361,28 @@
     guardar();
   }
   function borrarCache() { cache = {}; aprendidas = {}; guardar(); }
+  /** Olvida lo aprendido para un nombre dictado (la corrección y las búsquedas guardadas con ese nombre). */
+  function olvidar(dictado) {
+    const n = C.norm(dictado), nu = C.nucleo(dictado).join(' '); let k = 0;
+    for (const a of Object.keys(aprendidas)) if (a.split('|')[1] === n) { delete aprendidas[a]; k++; }
+    for (const c of Object.keys(cache)) {
+      const v = cache[c], [, calle] = c.split('|');
+      if (calle === nu && C.nucleo(v.calleOficial || '').join(' ') !== nu) { delete cache[c]; k++; }
+    }
+    guardar(); return k;
+  }
+  /** Direcciones ya conocidas (una por punto), para comparar alturas dictadas. */
+  function historial() {
+    const vistos = new Set(), out = [];
+    for (const v of Object.values(cache)) {
+      if (v.altura == null || !v.calleOficial) continue;
+      const k = v.lat + ',' + v.lon; if (vistos.has(k)) continue; vistos.add(k);
+      out.push({ calle: v.calleOficial, altura: v.altura, zona: v.zona, barrio: v.barrioOficial });
+    }
+    return out;
+  }
+  const listaAprendidas = () => Object.entries(aprendidas).map(([k, v]) => ({ clave: k, dictado: k.split('|')[1], zona: k.split('|')[0], oficial: C.nombreLindo(v) }));
 
-  return { geocodificar, matriz, trazado, cargarCatalogo, catalogoListo, corregir, exportar, importar, tamCache, editarCP, borrarCache,
+  return { geocodificar, matriz, trazado, cargarCatalogo, catalogoListo, corregir, exportar, importar, tamCache, editarCP, borrarCache, olvidar, listaAprendidas, historial,
     _int: { usig, georefLote, nominatim, datosUtiles, clave, enCaja, zonaDePartido } };
 });

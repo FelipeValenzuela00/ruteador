@@ -122,13 +122,16 @@
         try { await G.cargarCatalogo(false, m => estado(m)); } catch { avisos.push({ t: 'No pude bajar el catálogo de calles: corrijo los nombres con menos precisión.', c: '' }); }
       }
       estado('Buscando direcciones…', 0);
+      const hist = G.historial(); // lo conocido ANTES de hoy, para detectar números mal entendidos
       const t0 = Date.now();
       const todas = ps.concat(hs);
       const g = await G.geocodificar(todas, { progreso: (a, b) => estado(`Buscando direcciones… ${a}/${b}`, a / b), zonaPreferida: zonaDef || 'CABA' });
       g.avisos.forEach(a => avisos.push({ t: a, c: /No encontré/.test(a) ? 'bad' : '' }));
       const deCache = todas.filter(p => p.deCache).length;
-      for (const p of todas) if (p.corregida) avisos.push({ t: `Corregí "${p.corregida.de}" → ${p.corregida.a}`, c: 'ok' });
+      for (const p of todas) if (p.corregida && !p.corregida.recordada) avisos.push({ t: `Corregí "${p.corregida.de}" → ${p.corregida.a}`, c: p.corregida.dudosa ? '' : 'ok' });
+      const noEncontradas = todas.filter(p => p.estado !== 'ok').map(p => ({ texto: p.texto + (p.paquetes > 1 ? ' x' + p.paquetes : ''), paquetes: p.paquetes, primero: p.primero }));
       ps = unirRepetidas(ps.filter(p => p.estado === 'ok'), avisos);
+      marcarSugerencias(ps, hist);
       estado('Ubicando salida y llegada…');
       const origen = await geoUna(cfg.origen, 'salida');
       const llegada = cfg.llegada.trim() ? await geoUna(cfg.llegada, 'llegada') : null;
@@ -136,7 +139,7 @@
       hs.filter(h => h.estado === 'ok').forEach((h, i) => { h.id = 'h' + i; });
       const primeros = ps.filter(p => p.primero);
       if (primeros.length > 1) { avisos.push({ t: `Marcaste ${primeros.length} como "primero": respeto la primera (${primeros[0].texto}).`, c: '' }); primeros.slice(1).forEach(p => p.primero = false); }
-      dia = { origenActual: null, paradas: ps, horarios: hs.filter(h => h.estado === 'ok'), orden: [], horas: {}, tandaAct: 0, origen, llegada, avisos, aprox: false, desdeUbicacion: false,
+      dia = { noEncontradas, origenActual: null, paradas: ps, horarios: hs.filter(h => h.estado === 'ok'), orden: [], horas: {}, tandaAct: 0, origen, llegada, avisos, aprox: false, desdeUbicacion: false,
         inicio: minDeInput($('salida').value) ?? ahora(), seg: ((Date.now() - t0) / 1000).toFixed(1), deCache };
       await optimizarDia();
     } catch (e) {
@@ -183,6 +186,88 @@
   }
   const dirTxt = p => p.cruceOficial || (p.altura == null && p.cruce) ? `${p.calleOficial || C.nombreLindo(p.calle)} y ${p.cruceOficial || C.nombreLindo(p.cruce)}` : `${p.calleOficial || C.nombreLindo(p.calle)} ${p.altura}`;
 
+  /* ---------- revisión: números y nombres dudosos ---------- */
+  function marcarSugerencias(ps, hist) {
+    for (const p of ps) {
+      const s = C.numeroParecido(p.calleOficial || p.calle, p.altura, hist);
+      p.sugerencia = s ? { calle: s.calle, altura: s.altura, barrio: s.barrio || '' } : null;
+    }
+  }
+  function lejaniaDeHoy() {
+    const ps = ordenadas().filter(p => !p.entregada && !p.esHorario);
+    const L = C.lejanas([...ps, ...(dia.llegada ? [dia.llegada] : [])]);
+    const out = {}; ps.forEach((p, i) => { if (L[i]) out[p.id] = L[i]; });
+    return out;
+  }
+  function paraRevisar() {
+    const lej = lejaniaDeHoy(), items = [];
+    for (const p of ordenadas()) {
+      if (p.entregada || p.esHorario || p.revisada) continue;
+      const motivos = [];
+      if (p.sugerencia) motivos.push(`¿No será ${p.sugerencia.calle} ${p.sugerencia.altura}? Ahí ya entregaste antes; el micrófono pudo entender mal el número.`);
+      if (lej[p.id]) motivos.push(`Queda lejos de todas las demás (la más cercana a ${String(lej[p.id]).replace('.', ',')} km). Revisá el número.`);
+      if (p.corregida && p.corregida.dudosa) motivos.push(`Nombre dudoso: dijiste "${p.corregida.de}" y usé ${p.corregida.a}.`);
+      else if (p.corregida && p.corregida.recordada) motivos.push(`Usé una corrección guardada: "${p.corregida.de}" → ${p.corregida.a}.`);
+      if (motivos.length) items.push({ p, motivos, nivel: p.sugerencia || lej[p.id] ? '' : 'w' });
+    }
+    return items;
+  }
+  function pintarRevision() {
+    const items = paraRevisar(), ne = dia.noEncontradas || [];
+    if (!items.length && !ne.length) { $('rev').innerHTML = ''; return; }
+    $('rev').innerHTML = `<h3>Revisá antes de salir (${items.length + ne.length})</h3><ul class="rev">` +
+      ne.map((n, k) => `<li data-ne="${k}"><b>No encontrada: ${esc(n.texto)}</b><p>No está en la zona. Corregila o descartala.</p>
+        <div class="row"><button data-a="corr">Corregir</button><button data-a="desc">Descartar</button></div></li>`).join('') +
+      items.map(({ p, motivos, nivel }) => `<li class="${nivel}" data-id="${esc(p.id)}"><b>${esc(dirTxt(p))}</b> <small>${esc(p.barrioOficial || '')}</small>
+        ${motivos.map(m => `<p>${esc(m)}</p>`).join('')}
+        <div class="row">${p.sugerencia ? `<button class="main" data-a="usar">Usar ${esc(p.sugerencia.calle + ' ' + p.sugerencia.altura)}</button>` : ''}
+          <button data-a="bien">Está bien</button><button data-a="corr">Corregir</button>
+          ${p.corregida ? '<button data-a="olv">Olvidar corrección</button>' : ''}</div></li>`).join('') + '</ul>';
+  }
+  $('rev').addEventListener('click', async e => {
+    const a = e.target.dataset.a; if (!a) return;
+    const li = e.target.closest('li');
+    if (li.dataset.ne != null) {
+      const k = +li.dataset.ne, n = dia.noEncontradas[k];
+      if (a === 'desc') { dia.noEncontradas.splice(k, 1); escribir(K_DIA, dia); pintarRevision(); }
+      if (a === 'corr') pedirTexto(li, n.texto, async txt => { dia.noEncontradas.splice(k, 1); await sumar(txt); });
+      return;
+    }
+    const p = porId(li.dataset.id); if (!p) return;
+    if (a === 'bien') { p.revisada = true; escribir(K_DIA, dia); pintarRevision(); pintar(); }
+    if (a === 'usar') await reemplazar(p, `${p.sugerencia.calle} ${p.sugerencia.altura}`);
+    if (a === 'corr') pedirTexto(li, p.texto || dirTxt(p), txt => reemplazar(p, txt));
+    if (a === 'olv') { G.olvidar(p.corregida.de); infoCache(); estado(`Olvidé la corrección de "${p.corregida.de}". Si está mal, tocá Corregir.`); p.corregida = { ...p.corregida, dudosa: true, recordada: false }; escribir(K_DIA, dia); pintarRevision(); }
+  });
+  function pedirTexto(li, valor, alGuardar) {
+    if (li.querySelector('input')) return;
+    const d = document.createElement('div');
+    d.innerHTML = `<input aria-label="Dirección corregida" value="${esc(valor)}"><div class="row"><button class="main">Guardar</button><button>Cancelar</button></div>`;
+    li.appendChild(d); const inp = d.querySelector('input'); inp.focus(); inp.select();
+    const [ok, no] = d.querySelectorAll('button');
+    no.onclick = () => d.remove();
+    ok.onclick = async () => { const t = inp.value.trim(); if (t) { ok.disabled = true; await alGuardar(t); } };
+    inp.addEventListener('keydown', ev => { if (ev.key === 'Enter') ok.click(); });
+  }
+  /** Cambia una parada por otra dirección, conservando paquetes y "primero". */
+  async function reemplazar(p, txt) {
+    const r = C.parsearDictado(txt, p.zona || cfg.zona || null), q = r.paradas[0];
+    if (!q) { estado(`No entendí "${txt}".`); return; }
+    if (q.paquetes === 1 && p.paquetes > 1) q.paquetes = p.paquetes;
+    q.primero = q.primero || p.primero;
+    estado('Buscando…');
+    const hist = G.historial();
+    await G.geocodificar([q], { zonaPreferida: p.zona || 'CABA' });
+    if (q.estado !== 'ok') { estado(`No encontré "${txt}". La parada anterior queda como estaba.`); return; }
+    marcarSugerencias([q], hist.filter(h => !(h.altura === q.altura && C.nucleo(h.calle).join(' ') === C.nucleo(q.calleOficial).join(' '))));
+    if (txt.trim() && q.sugerencia) q.sugerencia = null; // lo elegiste a mano: no volver a preguntar
+    q.id = 'p' + Date.now().toString(36); q.entregada = false; q.revisada = true;
+    const i = dia.paradas.indexOf(p);
+    if (i >= 0) dia.paradas[i] = q; else dia.paradas.push(q);
+    dia.avisos.push({ t: `Cambié ${dirTxt(p)} por ${dirTxt(q)}.`, c: 'ok' });
+    await optimizarDia(`Cambié ${dirTxt(p)} por ${dirTxt(q)} y recalculé.`);
+  }
+
   /* ---------- pintar ---------- */
   function pintarResumen() {
     const ps = ordenadas(), paq = ps.filter(p => !p.entregada).reduce((a, p) => a + (p.paquetes || 0), 0);
@@ -201,12 +286,17 @@
     for (const id of dia.tarde || []) { const h = porId(id); av.unshift({ t: `No llego a ${dirTxt(h)} a las ${C.hhmm(h.hora)} ni yendo directo.`, c: 'bad' }); }
     if (dia.seg) av.push({ t: `Busqué ${dia.paradas.length + dia.horarios.length} direcciones en ${dia.seg.replace('.', ',')} s (${dia.deCache} ya estaban guardadas).`, c: 'ok' });
     $('avisos').innerHTML = av.map(a => `<li class="${a.c || ''}">${esc(a.t)}</li>`).join('');
-    const ps = ordenadas();
+    const ps = ordenadas(), lej = lejaniaDeHoy();
+    const nRev = paraRevisar().length + (dia.noEncontradas || []).length;
+    if (nRev) $('avisos').insertAdjacentHTML('afterbegin', `<li class="bad"><b>${nRev} para revisar</b> antes de salir: mirá la lista "Revisá antes de salir" acá abajo.</li>`);
+    pintarRevision();
     $('lista').innerHTML = ps.map((p, i) => {
       const tags = [];
       if (p.esHorario) tags.push(`<span class="tag w">a las ${C.hhmm(p.hora)}</span>`);
       if (p.primero) tags.push('<span class="tag">va primero</span>');
-      if (p.corregida) tags.push(`<span class="tag">dictado: ${esc(p.corregida.de)}</span>`);
+      if (p.corregida) tags.push(`<span class="tag ${p.corregida.dudosa ? 'w' : ''}">${p.corregida.dudosa ? 'nombre dudoso — ' : ''}dictado: ${esc(p.corregida.de)}</span>`);
+      if (p.sugerencia && !p.revisada) tags.push(`<span class="tag r">¿${esc(p.sugerencia.calle + ' ' + p.sugerencia.altura)}?</span>`);
+      if (lej[p.id] && !p.revisada) tags.push(`<span class="tag r">lejos del resto: revisá el número</span>`);
       const eta = dia.horas[p.id] != null ? `~${C.hhmm(dia.horas[p.id])}` : '';
       return `<li data-id="${esc(p.id)}" class="${p.entregada ? 'hecha' : ''}">
         <span class="num ${p.esHorario ? 'h' : ''}">${i + 1}</span>
@@ -216,7 +306,7 @@
         <div class="acc">${p.esHorario ? '' : `<input type="checkbox" aria-label="Entregada" ${p.entregada ? 'checked' : ''} data-a="ok">`}
           <button data-a="cp" aria-label="Editar CP">CP</button><button data-a="x" aria-label="Sacar">Sacar</button></div></li>`;
     }).join('');
-    pintarTandas(); pintarCarga();
+    pintarTandas(); pintarCarga(); infoCache();
     if (window.L && !mapa) pintarMapa(null);
   }
   $('lista').addEventListener('click', e => {
@@ -312,7 +402,10 @@
     if (!r.paradas.length && !r.horarios.length) { estado(`No entendí "${txt}".`); return; }
     estado('Buscando…');
     const nuevos = r.paradas.concat(r.horarios.map(h => ({ ...h, esHorario: true })));
+    const hist = G.historial();
     const g = await G.geocodificar(nuevos, { zonaPreferida: cfg.zona || 'CABA' });
+    marcarSugerencias(nuevos.filter(p => p.estado === 'ok' && !p.esHorario), hist);
+    for (const p of nuevos.filter(p => p.estado !== 'ok')) (dia.noEncontradas = dia.noEncontradas || []).push({ texto: p.texto, paquetes: p.paquetes });
     g.avisos.forEach(a => dia.avisos.push({ t: a, c: /No encontré/.test(a) ? 'bad' : '' }));
     let sum = 0;
     for (const p of nuevos.filter(p => p.estado === 'ok')) {
@@ -357,7 +450,13 @@
   $('cmdTxt').addEventListener('keydown', e => { if (e.key === 'Enter') ejecutar($('cmdTxt').value); });
 
   /* ---------- caché ---------- */
-  function infoCache() { $('infoCache').textContent = `${G.tamCache()} direcciones guardadas en este navegador.`; }
+  function infoCache() {
+    $('infoCache').textContent = `${G.tamCache()} direcciones guardadas en este navegador.`;
+    const ap = G.listaAprendidas();
+    $('aprendidas').innerHTML = ap.length ? `<p><b>Correcciones guardadas (${ap.length})</b> — si alguna está mal, olvidala:</p><ul class="apr">` +
+      ap.map(a => `<li><span>"${esc(a.dictado)}" → ${esc(a.oficial)}</span><button data-d="${esc(a.dictado)}">Olvidar</button></li>`).join('') + '</ul>' : '';
+  }
+  $('aprendidas').addEventListener('click', e => { const d = e.target.dataset.d; if (d != null) { G.olvidar(d); infoCache(); estado(`Olvidé la corrección de "${d}".`); } });
   $('expCache').onclick = () => {
     const blob = new Blob([JSON.stringify({ ...JSON.parse(G.exportar()), config: cfg })], { type: 'application/json' });
     const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `ruteador-cache-${new Date().toLocaleDateString('es-AR').replace(/\//g, '-')}.json`; a.click();
