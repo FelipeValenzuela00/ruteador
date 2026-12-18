@@ -129,7 +129,7 @@
       g.avisos.forEach(a => avisos.push({ t: a, c: /No encontré/.test(a) ? 'bad' : '' }));
       const deCache = todas.filter(p => p.deCache).length;
       for (const p of todas) if (p.corregida && !p.corregida.recordada) avisos.push({ t: `Corregí "${p.corregida.de}" → ${p.corregida.a}`, c: p.corregida.dudosa ? '' : 'ok' });
-      const noEncontradas = todas.filter(p => p.estado !== 'ok').map(p => ({ texto: p.texto + (p.paquetes > 1 ? ' x' + p.paquetes : ''), paquetes: p.paquetes, primero: p.primero }));
+      const noEncontradas = todas.filter(p => p.estado !== 'ok').map(p => ({ texto: p.texto + (p.paquetes > 1 ? ' x' + p.paquetes : ''), orig: p.texto, paquetes: p.paquetes, primero: p.primero }));
       ps = unirRepetidas(ps.filter(p => p.estado === 'ok'), avisos);
       marcarSugerencias(ps, hist);
       estado('Ubicando salida y llegada…');
@@ -229,8 +229,9 @@
     const li = e.target.closest('li');
     if (li.dataset.ne != null) {
       const k = +li.dataset.ne, n = dia.noEncontradas[k];
-      if (a === 'desc') { dia.noEncontradas.splice(k, 1); escribir(K_DIA, dia); pintarRevision(); }
-      if (a === 'corr') pedirTexto(li, n.texto, async txt => { dia.noEncontradas.splice(k, 1); await sumar(txt); });
+      const resuelta = () => { dia.noEncontradas.splice(k, 1); dia.avisos = dia.avisos.filter(x => !x.t.includes(`"${n.orig || n.texto}"`)); };
+      if (a === 'desc') { resuelta(); escribir(K_DIA, dia); pintar(); }
+      if (a === 'corr') pedirTexto(li, n.texto, async txt => { resuelta(); await sumar(txt); });
       return;
     }
     const p = porId(li.dataset.id); if (!p) return;
@@ -405,7 +406,7 @@
     const hist = G.historial();
     const g = await G.geocodificar(nuevos, { zonaPreferida: cfg.zona || 'CABA' });
     marcarSugerencias(nuevos.filter(p => p.estado === 'ok' && !p.esHorario), hist);
-    for (const p of nuevos.filter(p => p.estado !== 'ok')) (dia.noEncontradas = dia.noEncontradas || []).push({ texto: p.texto, paquetes: p.paquetes });
+    for (const p of nuevos.filter(p => p.estado !== 'ok')) (dia.noEncontradas = dia.noEncontradas || []).push({ texto: p.texto, orig: p.texto, paquetes: p.paquetes });
     g.avisos.forEach(a => dia.avisos.push({ t: a, c: /No encontré/.test(a) ? 'bad' : '' }));
     let sum = 0;
     for (const p of nuevos.filter(p => p.estado === 'ok')) {
