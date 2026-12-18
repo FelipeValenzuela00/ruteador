@@ -38,25 +38,40 @@
   const leerHorarios = () => [...$('horarios').children].map(d => { const [h, l] = d.querySelectorAll('input'); return { hora: minDeInput(h.value), lugar: l.value.trim() }; }).filter(h => h.hora != null && h.lugar);
 
   /* ---------- dictado por voz ---------- */
+  // Dictado: frase por frase (en Android el modo continuo repite frases); en la lista se reinicia solo hasta tocar de nuevo
   function microfono(btn, destino, alTerminar) {
     const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (!SR) { btn.onclick = () => estado('Este navegador no dicta: usá el micrófono del teclado del celular.'); return; }
-    let rec = null;
-    btn.onclick = () => {
-      if (rec) { rec.stop(); return; }
-      rec = new SR(); rec.lang = 'es-AR'; rec.continuous = destino.tagName === 'TEXTAREA'; rec.interimResults = false;
+    const lista = destino.tagName === 'TEXTAREA';
+    let rec = null, activo = false;
+    const arrancar = () => {
+      rec = new SR(); rec.lang = 'es-AR'; rec.continuous = false; rec.interimResults = false;
       rec.onresult = e => {
-        for (let i = e.resultIndex; i < e.results.length; i++) if (e.results[i].isFinal) {
-          const t = e.results[i][0].transcript.trim();
-          if (destino.tagName === 'TEXTAREA') destino.value += (destino.value && !destino.value.endsWith('\n') ? '\n' : '') + t;
-          else destino.value = t;
-        }
+        const r = e.results[e.results.length - 1];
+        if (!r || !r.isFinal) return;
+        const t = r[0].transcript.trim(); if (!t) return;
+        if (lista) { destino.value += (destino.value && !destino.value.endsWith('\n') ? '\n' : '') + t; destino.dispatchEvent(new Event('input')); }
+        else destino.value = t;
+        if (lista) estado('Anotado: ' + t + ' — seguí dictando o tocá el micrófono para terminar.');
       };
-      rec.onend = () => { btn.classList.remove('on'); rec = null; alTerminar && destino.value && alTerminar(); };
-      rec.onerror = e => estado('Micrófono: ' + e.error);
-      btn.classList.add('on'); rec.start();
+      rec.onerror = e => { if (e.error === 'not-allowed' || e.error === 'service-not-allowed') { activo = false; estado('Permití el micrófono para esta página (candado de la barra de direcciones).'); } };
+      rec.onend = () => {
+        if (activo && lista) { try { arrancar(); return; } catch { } }
+        activo = false; btn.classList.remove('on'); rec = null;
+        if (!lista && alTerminar && destino.value) alTerminar();
+      };
+      rec.start();
+    };
+    btn.onclick = () => {
+      if (activo) { activo = false; if (rec) rec.stop(); btn.classList.remove('on'); estado(''); return; }
+      activo = true; btn.classList.add('on'); estado(lista ? 'Escuchando… dictá una dirección por vez.' : 'Escuchando…');
+      try { arrancar(); } catch (e) { activo = false; btn.classList.remove('on'); estado('No pude usar el micrófono: ' + e.message); }
     };
   }
+  // el texto dictado se guarda mientras escribís: si se recarga la página, no se pierde
+  const K_BORR = 'ruteador.borrador.v1';
+  $('txt').value = $('txt').value || leer(K_BORR, '');
+  $('txt').addEventListener('input', () => escribir(K_BORR, $('txt').value));
   microfono($('mic'), $('txt'));
   microfono($('cmdMic'), $('cmdTxt'), () => ejecutar($('cmdTxt').value));
 
@@ -344,16 +359,28 @@
   /* ---------- caché ---------- */
   function infoCache() { $('infoCache').textContent = `${G.tamCache()} direcciones guardadas en este navegador.`; }
   $('expCache').onclick = () => {
-    const blob = new Blob([G.exportar()], { type: 'application/json' });
+    const blob = new Blob([JSON.stringify({ ...JSON.parse(G.exportar()), config: cfg })], { type: 'application/json' });
     const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `ruteador-cache-${new Date().toLocaleDateString('es-AR').replace(/\//g, '-')}.json`; a.click();
   };
-  $('impCache').onchange = async e => { const f = e.target.files[0]; if (!f) return; try { const n = G.importar(await f.text()); estado(`Cargué ${n} entradas.`); infoCache(); } catch { estado('Ese archivo no es una copia válida.'); } };
+  $('impCache').onchange = async e => {
+    const f = e.target.files[0]; if (!f) return;
+    try {
+      const txt = await f.text(), d = JSON.parse(txt), n = G.importar(txt);
+      let extra = '';
+      if (d.config && typeof d.config === 'object') {
+        for (const [id, k] of Object.entries(campos)) if (d.config[k] != null) { cfg[k] = d.config[k]; $(id).value = cfg[k]; }
+        escribir(K_CFG, cfg); extra = ` y tus ajustes (salida: ${cfg.origen || '—'}; llegada: ${cfg.llegada || '—'})`;
+      }
+      estado(`Cargué ${G.tamCache()} direcciones${extra}.`); infoCache();
+    } catch { estado('Ese archivo no es una copia válida.'); }
+    e.target.value = '';
+  };
   $('catalogo').onclick = async () => { estado('Actualizando nombres de calles…'); try { await G.cargarCatalogo(true, m => estado(m)); estado('Nombres de calles actualizados.'); } catch (e) { estado('No pude actualizar: ' + e.message); } };
   $('borrarCache').onclick = () => { if (confirm('¿Vaciar todas las direcciones guardadas?')) { G.borrarCache(); infoCache(); } };
   infoCache();
 
   $('calc').onclick = armar;
-  $('limpiar').onclick = () => { $('txt').value = ''; $('horarios').innerHTML = ''; };
+  $('limpiar').onclick = () => { $('txt').value = ''; escribir(K_BORR, ''); $('horarios').innerHTML = ''; };
   // retomar el día si se recargó la página
   if (dia.origen && dia.orden.length) { pintar(); G.trazado([dia.origenActual || dia.origen, ...ordenadas(), dia.llegada].filter(Boolean)).then(t => pintarMapa(t.linea)); }
 }
