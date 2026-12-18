@@ -1,0 +1,3 @@
+ruteador-cache-inicial.json
+*.json
+!package.json

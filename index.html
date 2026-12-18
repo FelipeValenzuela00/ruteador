@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ruteador de repartos</title>
+<meta name="theme-color" content="#0b0b10">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600&family=Space+Grotesk:wght@500;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#0b0b10);--ink:light-dark(#0b0b10,#f2f2f2);--sub:light-dark(#55565e,#a9abb3);--line:light-dark(#e3e4e8,#26272e);--card:light-dark(#f6f7f8,#15161c);--mint:#b8f5d0;--mintink:#0b3d22;--warn:light-dark(#fff1c2,#3a2f05);--bad:light-dark(#ffd9d6,#3d0f0b)}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Inter,system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:"Space Grotesk",Inter,sans-serif;line-height:1.1;margin:0}
+h1{font-size:clamp(26px,6vw,40px)}h2{font-size:22px;margin:0 0 10px}
+header{background:var(--mint);color:var(--mintink);padding:18px 16px 14px}
+header p{margin:4px 0 0;font-size:14px}
+main{max-width:980px;margin:0 auto;padding:0 14px 120px}
+section{padding:18px 0;border-bottom:1px solid var(--line)}
+textarea,input,select{font:16px Inter,system-ui,sans-serif;color:var(--ink);background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px;width:100%}
+textarea{min-height:150px;resize:vertical}
+label{font-size:14px;color:var(--sub);display:block;margin:8px 0 4px}
+button,.btn{font:600 15px Inter,system-ui,sans-serif;min-height:44px;padding:0 16px;border-radius:10px;border:1px solid var(--ink);background:var(--bg);color:var(--ink);cursor:pointer;display:inline-flex;align-items:center;gap:6px;text-decoration:none}
+button.main,.btn.main{background:var(--ink);color:var(--bg)}
+button:focus-visible,a:focus-visible,input:focus-visible,textarea:focus-visible{outline:3px solid #00a862;outline-offset:2px}
+button:disabled{opacity:.5}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:0 12px}
+.mic.on{background:#e5484d;color:#fff;border-color:#e5484d}
+#estado{font-size:14px;color:var(--sub);min-height:20px;margin-top:8px}
+.bar{height:6px;background:var(--line);border-radius:4px;overflow:hidden;margin-top:6px}.bar i{display:block;height:100%;background:#00a862;width:0;transition:width .2s}
+.avisos{margin:0;padding:0;list-style:none;display:grid;gap:6px}
+.avisos li{padding:8px 10px;border-radius:8px;background:var(--warn);font-size:14px}
+.avisos li.bad{background:var(--bad)}.avisos li.ok{background:light-dark(#e2f8ea,#0d2a19)}
+.resumen{display:flex;flex-wrap:wrap;gap:8px 22px;margin:4px 0 12px}
+.resumen b{font:700 28px "Space Grotesk",sans-serif;display:block;line-height:1}
+.resumen span{font-size:13px;color:var(--sub)}
+ol.paradas{list-style:none;margin:0;padding:0}
+ol.paradas li{display:grid;grid-template-columns:34px 1fr auto;gap:4px 10px;padding:10px 0;border-top:1px solid var(--line);align-items:start}
+ol.paradas li.hecha{opacity:.45}
+ol.paradas li.hecha .dir{text-decoration:line-through}
+.num{font:700 18px "Space Grotesk",sans-serif;width:30px;height:30px;border-radius:50%;display:grid;place-items:center;background:var(--ink);color:var(--bg);font-size:14px}
+.num.h{background:#e5484d;color:#fff}
+.dir{font-weight:600}.det{font-size:13px;color:var(--sub)}
+.tag{display:inline-block;font-size:12px;padding:1px 7px;border-radius:20px;background:var(--mint);color:var(--mintink);margin-right:4px}
+.tag.w{background:#ffd27a;color:#3a2600}
+.acc{display:flex;gap:6px;align-items:center}
+.acc button{min-height:40px;padding:0 10px;font-size:13px}
+.acc input{width:22px;height:22px}
+#mapa{height:min(60vh,460px);border-radius:12px;border:1px solid var(--line);margin-top:10px}
+.pin{background:var(--ink,#0b0b10);color:#fff;border-radius:50%;font:700 12px Inter,sans-serif;display:grid;place-items:center;border:2px solid #fff;box-shadow:0 1px 3px #0006}
+.pin.o{background:#00a862}.pin.h{background:#e5484d}.pin.d{background:#888}
+.tanda{border:1px solid var(--line);border-radius:12px;padding:12px;margin:10px 0;background:var(--card)}
+.tanda.act{border:2px solid #00a862}
+.tanda h3{font-size:17px;margin-bottom:6px}
+.tanda p{margin:4px 0;font-size:14px;color:var(--sub)}
+table{width:100%;border-collapse:collapse;font-size:15px}td,th{padding:7px 6px;border-top:1px solid var(--line);text-align:left;vertical-align:top}th{font-size:13px;color:var(--sub);font-weight:600}
+td.n{font:700 16px "Space Grotesk",sans-serif}
+#cmd{position:fixed;left:0;right:0;bottom:0;background:var(--bg);border-top:1px solid var(--line);padding:10px 12px calc(10px + env(safe-area-inset-bottom))}
+#cmd .row{max-width:980px;margin:0 auto;flex-wrap:nowrap}
+#cmd input{flex:1}
+details summary{cursor:pointer;font-weight:600;min-height:44px;display:flex;align-items:center}
+.hor{display:grid;grid-template-columns:132px 1fr 44px;gap:8px;margin-bottom:8px}
+.oculto{display:none}
+small{color:var(--sub)}
+@media(max-width:600px){table{font-size:13px}}
+</style>
+</head>
+<body>
+<header>
+  <h1>Ruteador de repartos</h1>
+  <p id="sub">Dictá o pegá las direcciones; te armo el recorrido más corto por calle, las tandas para Google Maps y el orden de carga.</p>
+</header>
+<main>
+<section id="entrada">
+  <h2>Direcciones del día</h2>
+  <textarea id="txt" placeholder="Cabildo 2040 Belgrano&#10;Libertador 5000 x2 Olivos&#10;Maipú 1200 Vicente López primero&#10;a las 15 en Cabildo y Juramento"></textarea>
+  <div class="grid2">
+    <div><label for="zona">Buscar en</label>
+      <select id="zona"><option value="">CABA, Vicente López y San Isidro</option><option value="CABA">Solo CABA</option><option value="VL">Solo Vicente López</option><option value="SI">Solo San Isidro</option></select></div>
+    <div><label for="salida">Salgo a las</label><input id="salida" type="time"></div>
+  </div>
+  <div id="horarios"></div>
+  <div class="row" style="margin-top:12px">
+    <button class="main" id="calc">Armar recorrido</button>
+    <button class="mic" id="mic" type="button" aria-label="Dictar">🎙 Dictar</button>
+    <button id="addHor" type="button">+ Punto con horario</button>
+    <button id="limpiar" type="button">Borrar texto</button>
+  </div>
+  <div id="estado" role="status"></div><div class="bar" id="barra" hidden><i></i></div>
+  <details id="ajustes" style="margin-top:10px"><summary>Ajustes</summary>
+    <div class="grid2">
+      <div><label for="cfgOrigen">Salida</label><input id="cfgOrigen" placeholder="Calle y altura"></div>
+      <div><label for="cfgLlegada">Terminar cerca de</label><input id="cfgLlegada" placeholder="Opcional"></div>
+      <div><label for="cfgMin">Minutos por parada</label><input id="cfgMin" type="number" min="3" max="60"></div>
+      <div><label for="cfgTanda">Puntos por link</label><input id="cfgTanda" type="number" min="2" max="9"></div>
+      <div><label for="cfgCrit">Optimizar por</label><select id="cfgCrit"><option value="distancia">Distancia (km)</option><option value="tiempo">Tiempo de manejo</option></select></div>
+    </div>
+    <p><small>Formato de la salida y la llegada: calle y altura, con barrio o zona si querés (por ejemplo "Corrientes 3000" o "Maipú 1200 Olivos"). La llegada es opcional: si la dejás vacía, el recorrido termina en la última parada. Se guardan solo en este teléfono..</small></p>
+  </details>
+</section>
+
+<section id="res" hidden>
+  <h2>Recorrido</h2>
+  <div class="resumen" id="resumen"></div>
+  <ul class="avisos" id="avisos"></ul>
+  <div class="row" style="margin:12px 0"><button id="copiarLista">Copiar lista</button><button id="desdeAca">Recalcular desde donde estoy</button></div>
+  <ol class="paradas" id="lista"></ol>
+</section>
+
+<section id="secMapa" hidden><h2>Mapa</h2><div id="mapa"></div></section>
+
+<section id="secTandas" hidden>
+  <h2>Links para Google Maps</h2>
+  <div id="tandas"></div>
+</section>
+
+<section id="secCarga" hidden>
+  <h2>Orden de carga</h2>
+  <p><small>Cargá de arriba hacia abajo: lo primero que cargás es lo último que entregás.</small></p>
+  <div class="row" style="margin-bottom:8px"><button id="copiarCarga">Copiar orden de carga</button></div>
+  <table><thead><tr><th>Carga</th><th>Entrega</th><th>Dirección</th><th>CP</th><th>Paq.</th></tr></thead><tbody id="carga"></tbody></table>
+</section>
+
+<section>
+  <details><summary>Caché de direcciones</summary>
+    <p id="infoCache"></p>
+    <div class="row">
+      <button id="expCache">Guardar copia</button>
+      <label class="btn" for="impCache" style="margin:0;color:var(--ink);font-size:15px">Cargar copia</label><input id="impCache" type="file" accept=".json,application/json" class="oculto">
+      <button id="catalogo">Actualizar nombres de calles</button>
+      <button id="borrarCache">Vaciar caché</button>
+    </div>
+    <p><small>Lo encontrado queda guardado en este navegador con su CP, así la próxima vez sale al instante. "Guardar copia" baja un archivo por si cambiás de celular o se borra el navegador.</small></p>
+  </details>
+</section>
+</main>
+
+<div id="cmd"><div class="row">
+  <input id="cmdTxt" placeholder="siguiente · sacá Cabildo 2040 · sumá Lavalle 900 x2 · estoy en Corrientes 3000" aria-label="Comando" autocomplete="off">
+  <button class="mic" id="cmdMic" type="button" aria-label="Dictar comando">🎙</button>
+  <button class="main" id="cmdOk" type="button">OK</button>
+</div></div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
+<script src="core.js"></script>
+<script src="geo.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

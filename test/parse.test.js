@@ -1,0 +1,10 @@
+const C = require('../core.js');
+const show = (s, z) => { const r = C.parsearDictado(s, z); console.log('IN :', s); for (const p of r.paradas) console.log('   ', JSON.stringify(p)); for (const h of r.horarios) console.log('  H', C.hhmm(h.hora), JSON.stringify(h)); for (const a of r.avisos) console.log('  !', a); };
+show('Cabildo 2040 Belgrano, Libertador 5000 x2 Olivos, 25 de Mayo 300 Florida 500 por dos');
+show('Av. Cabildo al 2040 primero\nMaipú 1200 de Olivos dos paquetes\nCabildo 2040');
+show('a las 15 en la esquina de Cabildo y Juramento');
+show('zona San Isidro\nCentenario 500 Beccar\nSucre 1200');
+show('Juan B Justo 4500 Villa Crespo 9 de Julio 1100 va primero Pringles 300x3');
+show('Triunvirato 4200');
+show('cabildo y juramento');
+console.log(C.parsearComando('sacá Cabildo 2040'), C.parsearComando('sumá Lavalle 900 x2'), C.parsearComando('siguiente'), C.parsearComando('estoy en Corrientes 3000'));

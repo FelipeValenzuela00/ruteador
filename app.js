@@ -1,0 +1,359 @@
+/* Ruteador — interfaz */
+{
+  const C = window.Core, G = window.Geo;
+  const $ = id => document.getElementById(id);
+  const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const K_CFG = 'ruteador.config.v1', K_DIA = 'ruteador.dia.v1';
+  const leer = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
+  const escribir = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { } };
+
+  const cfg = Object.assign({ origen: '', llegada: '', min: 12, tanda: 9, crit: 'distancia', zona: '' }, leer(K_CFG, {}));
+  // estado del día: sobrevive a recargar la página
+  let dia = leer(K_DIA, null) || { paradas: [], horarios: [], orden: [], horas: {}, tandaAct: 0, origen: null, llegada: null, avisos: [], aprox: false, desdeUbicacion: false };
+  let ocupado = false;
+
+  /* ---------- ajustes ---------- */
+  const campos = { cfgOrigen: 'origen', cfgLlegada: 'llegada', cfgMin: 'min', cfgTanda: 'tanda', cfgCrit: 'crit', zona: 'zona' };
+  for (const [id, k] of Object.entries(campos)) {
+    $(id).value = cfg[k];
+    $(id).addEventListener('change', () => { cfg[k] = $(id).type === 'number' ? Math.max(+$(id).min || 0, Math.min(+$(id).max || 99, +$(id).value || 0)) : $(id).value; $(id).value = cfg[k]; escribir(K_CFG, cfg); });
+  }
+  const ahora = () => { const d = new Date(); return d.getHours() * 60 + d.getMinutes(); };
+  const minDeInput = v => { const m = /^(\d{1,2}):(\d{2})/.exec(v || ''); return m ? +m[1] * 60 + +m[2] : null; };
+
+  /* ---------- estado / progreso ---------- */
+  function estado(msg, frac) {
+    $('estado').textContent = msg || '';
+    $('barra').hidden = frac == null; if (frac != null) $('barra').firstElementChild.style.width = Math.round(frac * 100) + '%';
+  }
+
+  /* ---------- puntos con horario (filas editables) ---------- */
+  function filaHorario(hora = '', lugar = '') {
+    const d = document.createElement('div'); d.className = 'hor';
+    d.innerHTML = `<input type="time" aria-label="Hora" value="${esc(hora)}"><input aria-label="Lugar" placeholder="Cabildo y Juramento" value="${esc(lugar)}"><button type="button" aria-label="Quitar">✕</button>`;
+    d.lastElementChild.onclick = () => d.remove();
+    $('horarios').appendChild(d);
+  }
+  $('addHor').onclick = () => filaHorario();
+  const leerHorarios = () => [...$('horarios').children].map(d => { const [h, l] = d.querySelectorAll('input'); return { hora: minDeInput(h.value), lugar: l.value.trim() }; }).filter(h => h.hora != null && h.lugar);
+
+  /* ---------- dictado por voz ---------- */
+  function microfono(btn, destino, alTerminar) {
+    const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SR) { btn.onclick = () => estado('Este navegador no dicta: usá el micrófono del teclado del celular.'); return; }
+    let rec = null;
+    btn.onclick = () => {
+      if (rec) { rec.stop(); return; }
+      rec = new SR(); rec.lang = 'es-AR'; rec.continuous = destino.tagName === 'TEXTAREA'; rec.interimResults = false;
+      rec.onresult = e => {
+        for (let i = e.resultIndex; i < e.results.length; i++) if (e.results[i].isFinal) {
+          const t = e.results[i][0].transcript.trim();
+          if (destino.tagName === 'TEXTAREA') destino.value += (destino.value && !destino.value.endsWith('\n') ? '\n' : '') + t;
+          else destino.value = t;
+        }
+      };
+      rec.onend = () => { btn.classList.remove('on'); rec = null; alTerminar && destino.value && alTerminar(); };
+      rec.onerror = e => estado('Micrófono: ' + e.error);
+      btn.classList.add('on'); rec.start();
+    };
+  }
+  microfono($('mic'), $('txt'));
+  microfono($('cmdMic'), $('cmdTxt'), () => ejecutar($('cmdTxt').value));
+
+  /* ---------- geocodificar y armar ---------- */
+  async function geoUna(texto, etiqueta) {
+    const r = C.parsearDictado(texto, null);
+    const p = r.paradas[0];
+    if (!p) throw new Error(`No entendí la ${etiqueta}: "${texto}"`);
+    if (!p.zona) p.zona = 'CABA';
+    const g = await G.geocodificar([p]);
+    if (p.estado !== 'ok') throw new Error(`No encontré la ${etiqueta}: "${texto}"`);
+    return p;
+  }
+
+  function unirRepetidas(lista, avisos) {
+    const out = [];
+    for (const p of lista) {
+      const igual = out.find(q => (p.lat != null && q.lat === p.lat && q.lon === p.lon) ||
+        (p.lat == null && q.zona === p.zona && C.nucleo(q.calle).join(' ') === C.nucleo(p.calle).join(' ') && q.altura === p.altura && q.cruce === p.cruce));
+      if (igual) {
+        igual.paquetes += p.paquetes; igual.primero = igual.primero || p.primero;
+        avisos.push({ t: `Repetida: ${p.texto} → una sola parada con ${igual.paquetes} paquetes.`, c: 'ok' });
+      } else out.push(p);
+    }
+    return out;
+  }
+
+  async function armar() {
+    if (ocupado) return;
+    if (!cfg.origen.trim()) { estado('Primero escribí tu punto de salida en Ajustes (queda guardado en este teléfono).'); $('ajustes').open = true; $('cfgOrigen').focus(); return; }
+    ocupado = true; $('calc').disabled = true;
+    const avisos = [];
+    try {
+      const zonaDef = cfg.zona || null;
+      const r = C.parsearDictado($('txt').value, zonaDef);
+      r.avisos.forEach(a => avisos.push({ t: a, c: 'bad' }));
+      for (const h of r.horarios) filaHorario(C.hhmm(h.hora), h.altura == null ? `${h.calle} y ${h.cruce}` : `${h.calle} ${h.altura}` + (h.barrio ? ' ' + h.barrio : ''));
+      if (r.horarios.length) $('txt').value = $('txt').value.split('\n').filter(l => !/\ba las\s+\d/i.test(l)).join('\n');
+      let ps = unirRepetidas(r.paradas, avisos);
+      const hs = [];
+      for (const h of leerHorarios()) {
+        const q = C.parsearDictado(h.lugar, zonaDef).paradas[0];
+        if (q) hs.push({ ...q, hora: h.hora, paquetes: 0, texto: h.lugar, esHorario: true }); else avisos.push({ t: `No entendí el lugar del horario "${h.lugar}".`, c: 'bad' });
+      }
+      if (!ps.length && !hs.length) { estado('No hay direcciones para armar.'); return; }
+      if (!G.catalogoListo()) {
+        estado('Bajando los nombres oficiales de calles (solo la primera vez)…', 0);
+        try { await G.cargarCatalogo(false, m => estado(m)); } catch { avisos.push({ t: 'No pude bajar el catálogo de calles: corrijo los nombres con menos precisión.', c: '' }); }
+      }
+      estado('Buscando direcciones…', 0);
+      const t0 = Date.now();
+      const todas = ps.concat(hs);
+      const g = await G.geocodificar(todas, { progreso: (a, b) => estado(`Buscando direcciones… ${a}/${b}`, a / b), zonaPreferida: zonaDef || 'CABA' });
+      g.avisos.forEach(a => avisos.push({ t: a, c: /No encontré/.test(a) ? 'bad' : '' }));
+      const deCache = todas.filter(p => p.deCache).length;
+      for (const p of todas) if (p.corregida) avisos.push({ t: `Corregí "${p.corregida.de}" → ${p.corregida.a}`, c: 'ok' });
+      ps = unirRepetidas(ps.filter(p => p.estado === 'ok'), avisos);
+      estado('Ubicando salida y llegada…');
+      const origen = await geoUna(cfg.origen, 'salida');
+      const llegada = cfg.llegada.trim() ? await geoUna(cfg.llegada, 'llegada') : null;
+      ps.forEach((p, i) => { p.id = 'p' + Date.now().toString(36) + i; p.entregada = false; });
+      hs.filter(h => h.estado === 'ok').forEach((h, i) => { h.id = 'h' + i; });
+      const primeros = ps.filter(p => p.primero);
+      if (primeros.length > 1) { avisos.push({ t: `Marcaste ${primeros.length} como "primero": respeto la primera (${primeros[0].texto}).`, c: '' }); primeros.slice(1).forEach(p => p.primero = false); }
+      dia = { origenActual: null, paradas: ps, horarios: hs.filter(h => h.estado === 'ok'), orden: [], horas: {}, tandaAct: 0, origen, llegada, avisos, aprox: false, desdeUbicacion: false,
+        inicio: minDeInput($('salida').value) ?? ahora(), seg: ((Date.now() - t0) / 1000).toFixed(1), deCache };
+      await optimizarDia();
+    } catch (e) {
+      estado('Error: ' + e.message);
+    } finally { ocupado = false; $('calc').disabled = false; }
+  }
+
+  async function optimizarDia(msg) {
+    fijarOrigenActual();
+    const activas = dia.paradas.filter(p => !p.entregada);
+    const nodos = activas.concat(dia.horarios.filter(h => !h.entregada));
+    estado('Calculando distancias por calle…');
+    const desdeP = dia.origenActual || dia.origen;
+    const pts = [desdeP, ...nodos, ...(dia.llegada ? [dia.llegada] : [])];
+    const m = await G.matriz(pts);
+    dia.aprox = m.aprox;
+    estado('Buscando el mejor orden…');
+    await new Promise(r => setTimeout(r, 30));
+    const hor = {}; nodos.forEach((p, i) => { if (p.esHorario) hor[i + 1] = p.hora; });
+    const iPrim = nodos.findIndex(p => p.primero && !dia.desdeUbicacion);
+    const M = cfg.crit === 'tiempo' ? m.T : m.D;
+    const pesoOcio = cfg.crit === 'tiempo' ? 60 : 350; // 1 minuto parado "vale" ~1 min o ~350 m de manejo
+    const sol = C.optimizar(M, m.T, { llegada: dia.llegada ? undefined : false, primero: iPrim >= 0 ? iPrim + 1 : null, horarios: hor, inicio: dia.inicio ?? ahora(),
+      minPorParada: cfg.min, pesoOcio, tiempoMs: 1200 + nodos.length * 40 });
+    dia.orden = sol.orden.map(i => nodos[i - 1].id);
+    dia.horas = {}; sol.orden.forEach(i => { dia.horas[nodos[i - 1].id] = sol.horas[i]; });
+    dia.km = cfg.crit === 'tiempo' ? null : sol.costo / 1000;
+    dia.tarde = sol.tarde.map(i => nodos[i - 1].id);
+    dia.tandaAct = 0;
+    escribir(K_DIA, dia);
+    estado(msg || '');
+    pintar();
+    G.trazado([dia.origenActual || dia.origen, ...ordenadas(), dia.llegada].filter(Boolean)).then(t => { dia.km = t.km ?? dia.km; dia.min = t.min; pintarMapa(t.linea); pintarResumen(); });
+  }
+
+  const porId = id => dia.paradas.find(p => p.id === id) || dia.horarios.find(p => p.id === id);
+  // en la lista y las tandas van las paradas del orden vigente; al recalcular, las entregadas quedan afuera
+  const ordenadas = () => dia.orden.map(porId).filter(Boolean);
+  // al recalcular, se sale de la última entregada (si no hay GPS ni "estoy en")
+  function fijarOrigenActual() {
+    if (dia.desdeUbicacion) return;
+    const hechas = ordenadas().filter(p => p.entregada);
+    if (hechas.length) dia.origenActual = hechas[hechas.length - 1];
+  }
+  const dirTxt = p => p.cruceOficial || (p.altura == null && p.cruce) ? `${p.calleOficial || C.nombreLindo(p.calle)} y ${p.cruceOficial || C.nombreLindo(p.cruce)}` : `${p.calleOficial || C.nombreLindo(p.calle)} ${p.altura}`;
+
+  /* ---------- pintar ---------- */
+  function pintarResumen() {
+    const ps = ordenadas(), paq = ps.filter(p => !p.entregada).reduce((a, p) => a + (p.paquetes || 0), 0);
+    const hechas = dia.paradas.filter(p => p.entregada).length;
+    const items = [[ps.filter(p => !p.esHorario && !p.entregada).length, 'paradas por hacer'], [paq, 'paquetes']];
+    if (hechas) items.push([hechas, 'entregadas']);
+    if (dia.km) items.push([dia.km.toFixed(1).replace('.', ','), 'km por calle' + (dia.aprox ? ' (aprox.)' : '')]);
+    if (dia.min) items.push([Math.round(dia.min), 'min de manejo']);
+    $('resumen').innerHTML = items.map(([v, l]) => `<div><b>${esc(v)}</b><span>${esc(l)}</span></div>`).join('');
+  }
+  function pintar() {
+    ['res', 'secMapa', 'secTandas', 'secCarga'].forEach(id => $(id).hidden = false);
+    pintarResumen();
+    const av = dia.avisos.slice();
+    if (dia.aprox) av.unshift({ t: 'El servidor de rutas no respondió: el orden usa distancias aproximadas. Probá "recalcular" en un rato.', c: 'bad' });
+    for (const id of dia.tarde || []) { const h = porId(id); av.unshift({ t: `No llego a ${dirTxt(h)} a las ${C.hhmm(h.hora)} ni yendo directo.`, c: 'bad' }); }
+    if (dia.seg) av.push({ t: `Busqué ${dia.paradas.length + dia.horarios.length} direcciones en ${dia.seg.replace('.', ',')} s (${dia.deCache} ya estaban guardadas).`, c: 'ok' });
+    $('avisos').innerHTML = av.map(a => `<li class="${a.c || ''}">${esc(a.t)}</li>`).join('');
+    const ps = ordenadas();
+    $('lista').innerHTML = ps.map((p, i) => {
+      const tags = [];
+      if (p.esHorario) tags.push(`<span class="tag w">a las ${C.hhmm(p.hora)}</span>`);
+      if (p.primero) tags.push('<span class="tag">va primero</span>');
+      if (p.corregida) tags.push(`<span class="tag">dictado: ${esc(p.corregida.de)}</span>`);
+      const eta = dia.horas[p.id] != null ? `~${C.hhmm(dia.horas[p.id])}` : '';
+      return `<li data-id="${esc(p.id)}" class="${p.entregada ? 'hecha' : ''}">
+        <span class="num ${p.esHorario ? 'h' : ''}">${i + 1}</span>
+        <div><div class="dir">${esc(dirTxt(p))}</div>
+          <div class="det">${esc([p.barrioOficial || p.barrio, C.ZONAS[p.zona]?.nombre !== (p.barrioOficial || p.barrio) ? C.ZONAS[p.zona]?.nombre : '', p.esHorario ? '' : p.cp ? 'CP ' + p.cp : 'CP ?', p.esHorario ? '' : `${p.paquetes} paq.`, eta].filter(Boolean).join(' · '))}</div>
+          <div>${tags.join('')}</div></div>
+        <div class="acc">${p.esHorario ? '' : `<input type="checkbox" aria-label="Entregada" ${p.entregada ? 'checked' : ''} data-a="ok">`}
+          <button data-a="cp" aria-label="Editar CP">CP</button><button data-a="x" aria-label="Sacar">Sacar</button></div></li>`;
+    }).join('');
+    pintarTandas(); pintarCarga();
+    if (window.L && !mapa) pintarMapa(null);
+  }
+  $('lista').addEventListener('click', e => {
+    const li = e.target.closest('li'); if (!li) return; const p = porId(li.dataset.id); const a = e.target.dataset.a;
+    if (a === 'ok') { p.entregada = e.target.checked; escribir(K_DIA, dia); li.classList.toggle('hecha', p.entregada); pintarCarga(); }
+    if (a === 'x') sacar(p);
+    if (a === 'cp') editarCP(li, p);
+  });
+  function editarCP(li, p) {
+    const det = li.querySelector('.det');
+    det.innerHTML = `<span class="row"><input inputmode="numeric" maxlength="4" style="width:90px" value="${esc(p.cp || '')}" aria-label="CP"><button>Guardar</button></span>`;
+    const inp = det.querySelector('input'); inp.focus();
+    det.querySelector('button').onclick = () => { if (/^\d{4}$/.test(inp.value)) { p.cp = inp.value; G.editarCP(p, p.cp); escribir(K_DIA, dia); } pintar(); };
+  }
+
+  let mapa = null, capa = null;
+  function pintarMapa(linea) {
+    if (!window.L) { $('mapa').textContent = 'No se pudo cargar el mapa (sin internet).'; return; }
+    if (!mapa) {
+      mapa = L.map('mapa', { zoomControl: true });
+      L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap' }).addTo(mapa);
+    }
+    if (capa) capa.remove();
+    capa = L.layerGroup().addTo(mapa);
+    const ps = ordenadas();
+    const pin = (p, txt, cls) => L.marker([p.lat, p.lon], { icon: L.divIcon({ className: '', html: `<div class="pin ${cls}" style="width:26px;height:26px">${txt}</div>`, iconSize: [26, 26], iconAnchor: [13, 13] }) })
+      .bindPopup(`<b>${esc(txt)}</b> ${esc(p === (dia.origenActual || dia.origen) ? 'Salida' : p === dia.llegada ? 'Llegada' : dirTxt(p))}`).addTo(capa);
+    const o = dia.origenActual || dia.origen;
+    const ln = linea || [o, ...ps, dia.llegada].filter(Boolean).map(p => [p.lat, p.lon]);
+    L.polyline(ln, { color: '#00a862', weight: 4, opacity: .85 }).addTo(capa);
+    pin(o, 'S', 'o'); if (dia.llegada) pin(dia.llegada, 'F', 'o');
+    ps.forEach((p, i) => pin(p, i + 1, p.esHorario ? 'h' : p.entregada ? 'd' : ''));
+    mapa.fitBounds(L.latLngBounds(ln), { padding: [20, 20] });
+    setTimeout(() => mapa.invalidateSize(), 50);
+  }
+
+  function lasTandas() { return C.tandas(dia.origenActual || dia.origen, ordenadas(), cfg.tanda); }
+  function pintarTandas() {
+    const ts = lasTandas();
+    $('tandas').innerHTML = ts.map((t, k) => `<div class="tanda ${k === dia.tandaAct ? 'act' : ''}" id="t${k}">
+      <h3>Tanda ${k + 1} de ${ts.length} · paradas ${t.primero}–${t.ultimo}</h3>
+      <p>Desde: ${esc(C.etiqueta(t.desde))}</p>
+      <p>${t.puntos.map((p, i) => `${t.primero + i}. ${esc(dirTxt(p))}`).join(' · ')}</p>
+      <div class="row"><a class="btn ${k === dia.tandaAct ? 'main' : ''}" href="${esc(t.link)}" target="_blank" rel="noopener">Abrir en Google Maps</a>
+      <button data-k="${k}" data-a="copiar">Copiar link</button>
+      ${k === dia.tandaAct && k < ts.length - 1 ? '<button data-a="sig">Siguiente</button>' : ''}</div></div>`).join('') +
+      (ts.length && dia.llegada ? `<p><small>Al terminar: <a href="${esc(C.linkMaps(ordenadas().slice(-1)[0] || dia.origen, [dia.llegada]))}" target="_blank" rel="noopener">ir a ${esc(C.etiqueta(dia.llegada))}</a></small></p>` : '');
+  }
+  $('tandas').addEventListener('click', e => {
+    const a = e.target.dataset.a;
+    if (a === 'copiar') copiar(lasTandas()[+e.target.dataset.k].link, 'Link copiado');
+    if (a === 'sig') siguiente();
+  });
+  function siguiente() {
+    const ts = lasTandas();
+    if (dia.tandaAct >= ts.length - 1) { estado('Ya estás en la última tanda.'); return; }
+    ts[dia.tandaAct].puntos.forEach(p => { p.entregada = true; });
+    dia.tandaAct++; dia.desdeUbicacion = false; dia.origenActual = ts[dia.tandaAct - 1].puntos.slice(-1)[0]; escribir(K_DIA, dia); pintar();
+    $('t' + dia.tandaAct).scrollIntoView({ behavior: 'smooth', block: 'center' });
+    estado(`Tanda ${dia.tandaAct + 1}: marqué la anterior como entregada.`);
+  }
+
+  function filasCarga() { return C.ordenCarga(ordenadas().filter(p => !p.esHorario && !p.entregada)); }
+  function pintarCarga() {
+    $('carga').innerHTML = filasCarga().map((p, i) => `<tr><td class="n">${i + 1}</td><td>${p.nEntrega}</td><td>${esc(dirTxt(p))}<br><small>${esc(p.barrioOficial || p.barrio || '')}</small></td><td>${esc(p.cp || '?')}</td><td>${p.paquetes}</td></tr>`).join('');
+  }
+
+  /* ---------- copiar ---------- */
+  async function copiar(txt, ok) { try { await navigator.clipboard.writeText(txt); estado(ok); } catch { prompt('Copiá:', txt); } }
+  $('copiarLista').onclick = () => copiar(ordenadas().map((p, i) => `${i + 1}. ${dirTxt(p)}, ${p.barrioOficial || p.barrio || ''} (CP ${p.cp || '?'})${p.esHorario ? ' — a las ' + C.hhmm(p.hora) : ' — ' + p.paquetes + ' paq.'}`).join('\n'), 'Lista copiada');
+  $('copiarCarga').onclick = () => copiar('ORDEN DE CARGA (primero = último en entregar)\n' + filasCarga().map((p, i) => `${i + 1}. [entrega ${p.nEntrega}] ${dirTxt(p)} — CP ${p.cp || '?'} — ${p.paquetes} paq.`).join('\n'), 'Orden de carga copiado');
+
+  /* ---------- comandos ---------- */
+  function buscarParada(txt) {
+    const n = +txt.replace(/\D/g, '');
+    const ps = ordenadas();
+    if (/^\s*\d{1,2}\s*$/.test(txt) && ps[n - 1]) return ps[n - 1]; // "sacá 5" = parada número 5
+    const q = C.parsearDictado(txt, null).paradas[0];
+    let best = null, bs = 0;
+    for (const p of ps) {
+      const s = C.similitud(q ? q.calle : txt, p.calleOficial || p.calle) + (q && q.altura === p.altura ? 1 : 0) - (q && q.altura && q.altura !== p.altura ? 0.5 : 0);
+      if (s > bs) { bs = s; best = p; }
+    }
+    return bs > 1.5 || (!q?.altura && bs > 0.75) ? best : null;
+  }
+  async function sacar(p) {
+    dia.paradas = dia.paradas.filter(x => x !== p); dia.horarios = dia.horarios.filter(x => x !== p);
+    dia.avisos.push({ t: `Saqué ${dirTxt(p)}.`, c: 'ok' });
+    await optimizarDia(`Saqué ${dirTxt(p)} y recalculé.`);
+  }
+  async function sumar(txt) {
+    const r = C.parsearDictado(txt, cfg.zona || null);
+    if (!r.paradas.length && !r.horarios.length) { estado(`No entendí "${txt}".`); return; }
+    estado('Buscando…');
+    const nuevos = r.paradas.concat(r.horarios.map(h => ({ ...h, esHorario: true })));
+    const g = await G.geocodificar(nuevos, { zonaPreferida: cfg.zona || 'CABA' });
+    g.avisos.forEach(a => dia.avisos.push({ t: a, c: /No encontré/.test(a) ? 'bad' : '' }));
+    let sum = 0;
+    for (const p of nuevos.filter(p => p.estado === 'ok')) {
+      if (p.corregida) dia.avisos.push({ t: `Corregí "${p.corregida.de}" → ${p.corregida.a}`, c: 'ok' });
+      const ya = dia.paradas.find(q => q.lat === p.lat && q.lon === p.lon);
+      if (ya && !p.esHorario) { ya.paquetes += p.paquetes; ya.entregada = false; dia.avisos.push({ t: `${dirTxt(ya)} ya estaba: ahora ${ya.paquetes} paquetes.`, c: 'ok' }); sum++; continue; }
+      p.id = (p.esHorario ? 'h' : 'p') + Date.now().toString(36) + sum; p.entregada = false;
+      (p.esHorario ? dia.horarios : dia.paradas).push(p); sum++;
+    }
+    if (sum) await optimizarDia(`Sumé ${sum} y recalculé.`); else pintar();
+  }
+  async function desde(origen) {
+    dia.origenActual = origen; dia.desdeUbicacion = true;
+    // lo de tandas anteriores se da por entregado
+    dia.inicio = ahora();
+    await optimizarDia('Recalculé desde donde estás, con las paradas que faltan.');
+  }
+  function desdeAca() {
+    if (!navigator.geolocation) { estado('Sin GPS: escribí "estoy en <dirección>".'); return; }
+    estado('Buscando tu ubicación…');
+    navigator.geolocation.getCurrentPosition(
+      pos => desde({ lat: pos.coords.latitude, lon: pos.coords.longitude, esUbicacion: true, calleOficial: 'Mi ubicación' }),
+      () => estado('No pude leer el GPS: escribí "estoy en <dirección>".'), { enableHighAccuracy: true, timeout: 15000 });
+  }
+  $('desdeAca').onclick = desdeAca;
+  async function ejecutar(txt) {
+    txt = (txt || '').trim(); if (!txt) return;
+    if (!dia.origen) { estado('Primero armá el recorrido.'); return; }
+    const c = C.parsearComando(txt);
+    $('cmdTxt').value = '';
+    try {
+      if (c.cmd === 'siguiente') siguiente();
+      else if (c.cmd === 'carga') $('secCarga').scrollIntoView({ behavior: 'smooth' });
+      else if (c.cmd === 'sacar') { const p = buscarParada(c.arg); if (p) await sacar(p); else estado(`No encontré "${c.arg}" en el recorrido.`); }
+      else if (c.cmd === 'entregada') { const p = c.arg ? buscarParada(c.arg) : null; if (p) { p.entregada = true; escribir(K_DIA, dia); pintar(); } }
+      else if (c.cmd === 'desdeAca') desdeAca();
+      else if (c.cmd === 'desde') { const o = await geoUna(c.arg, 'ubicación'); await desde(o); }
+      else if (c.cmd === 'sumar') await sumar(c.arg);
+    } catch (e) { estado('Error: ' + e.message); }
+  }
+  $('cmdOk').onclick = () => ejecutar($('cmdTxt').value);
+  $('cmdTxt').addEventListener('keydown', e => { if (e.key === 'Enter') ejecutar($('cmdTxt').value); });
+
+  /* ---------- caché ---------- */
+  function infoCache() { $('infoCache').textContent = `${G.tamCache()} direcciones guardadas en este navegador.`; }
+  $('expCache').onclick = () => {
+    const blob = new Blob([G.exportar()], { type: 'application/json' });
+    const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `ruteador-cache-${new Date().toLocaleDateString('es-AR').replace(/\//g, '-')}.json`; a.click();
+  };
+  $('impCache').onchange = async e => { const f = e.target.files[0]; if (!f) return; try { const n = G.importar(await f.text()); estado(`Cargué ${n} entradas.`); infoCache(); } catch { estado('Ese archivo no es una copia válida.'); } };
+  $('catalogo').onclick = async () => { estado('Actualizando nombres de calles…'); try { await G.cargarCatalogo(true, m => estado(m)); estado('Nombres de calles actualizados.'); } catch (e) { estado('No pude actualizar: ' + e.message); } };
+  $('borrarCache').onclick = () => { if (confirm('¿Vaciar todas las direcciones guardadas?')) { G.borrarCache(); infoCache(); } };
+  infoCache();
+
+  $('calc').onclick = armar;
+  $('limpiar').onclick = () => { $('txt').value = ''; $('horarios').innerHTML = ''; };
+  // retomar el día si se recargó la página
+  if (dia.origen && dia.orden.length) { pintar(); G.trazado([dia.origenActual || dia.origen, ...ordenadas(), dia.llegada].filter(Boolean)).then(t => pintarMapa(t.linea)); }
+}
